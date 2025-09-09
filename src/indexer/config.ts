@@ -135,7 +135,7 @@ export class BlockchainEventListener extends EventEmitter {
   }
 
   // Handle incoming events
-  private async handleEvent(
+  async handleEvent(
     contractAddress: string,
     eventName: string,
     args: any[],

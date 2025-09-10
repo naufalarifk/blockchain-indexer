@@ -1,135 +1,113 @@
-import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
-import { BlockchainEventListener } from './config';
+import { Injectable, OnModuleInit } from '@nestjs/common';
+import { EthereumService } from './eth.service';
+import { SolanaService } from './sol.service';
+import { BitcoinService } from './btc.service';
+import { MemoryStoreService } from './memory-store.service';
+import { ethers } from 'ethers';
 
 @Injectable()
 export class IndexerService implements OnModuleInit {
-  private readonly logger = new Logger(IndexerService.name);
-  private blockchainListener: BlockchainEventListener;
+  private blockchainStats = {
+    ETH: { block: 0, txs: 0 },
+    SOL: { block: 0, txs: 0 },
+    BTC: { block: 0, txs: 0 },
+  };
 
-  // output should be txid, taken from currently active wallet invoice from database/repository, then take blockchain, scan blockchain for txid, if found, mark invoice as paid. then dispatch event
-  constructor() {
-    // Use a default WebSocket URL if environment variable is not set
-    const wsUrl =
-      process.env.ETH_URL || 'wss://ethereum-sepolia.publicnode.com';
-    this.blockchainListener = new BlockchainEventListener(wsUrl);
-    this.setupEventHandlers();
+  constructor(
+    readonly ethService: EthereumService,
+    readonly solService: SolanaService,
+    readonly btcService: BitcoinService,
+    private readonly store: MemoryStoreService,
+  ) {}
+
+  private logUnifiedStats() {
+    console.log('Blockchain Indexer Status:');
+    console.log(JSON.stringify(this.blockchainStats, null, 2));
+    console.log('');
   }
 
-  async onModuleInit() {
-    this.logger.log('Initializing IndexerService...');
+  onModuleInit() {
+    // Ethereum subscription
+    this.ethService.onNewBlock().subscribe({
+      next: (block: ethers.Block) => {
+        this.store.addBlock('eth', block);
 
-    try {
-      // Check if the blockchain connection is healthy
-      const isHealthy = await this.blockchainListener.isHealthy();
-      if (isHealthy) {
-        this.logger.log('Blockchain connection is healthy');
-      } else {
-        this.logger.warn('Blockchain connection is not healthy');
-      }
-    } catch (error) {
-      this.logger.error('Failed to check blockchain connection health', error);
-    }
-  }
+        // Update stats
+        this.blockchainStats.ETH.block = block.number;
+        this.blockchainStats.ETH.txs = block.transactions.length;
 
-  private setupEventHandlers(): void {
-    this.blockchainListener.on('eventDetected', (event) => {
-      this.logger.log(
-        `Event detected: ${event.eventName} at block ${event.blockNumber}`,
-      );
-      // Process the event - check if it's related to a pending invoice
-      void this.processBlockchainEvent(event);
-    });
+        // Only fetch details for a limited number of transactions to avoid rate limits
+        const maxTxToFetch = 3; // Limit to 3 transactions per block
+        const txsToFetch = block.transactions.slice(0, maxTxToFetch);
 
-    this.blockchainListener.on('newBlock', (blockNumber) => {
-      this.logger.debug(`New block detected: ${blockNumber}`);
-    });
+        let processedCount = 0;
+        for (const tx of txsToFetch) {
+          // Add staggered delay between requests to respect rate limits
+          setTimeout(() => {
+            this.ethService.provider
+              .getTransaction(tx)
+              .then((fullTx) => {
+                if (fullTx) {
+                  this.store.addTx('eth', block.hash, fullTx);
+                }
+              })
+              .catch((err) => {
+                // Suppress rate limit warnings to reduce noise
+                if (
+                  !err.message?.includes('exceeded') &&
+                  !err.message?.includes('concurrent') &&
+                  !err.message?.includes('rate') &&
+                  err.code !== 1008
+                ) {
+                  console.error('Error fetching ETH transaction:', err.message);
+                }
+              });
+          }, processedCount * 500); // 500ms delay between each request
+          processedCount++;
+        }
 
-    this.blockchainListener.on(
-      'eventError',
-      ({ contractAddress, eventName, error }) => {
-        this.logger.error(
-          `Event error on ${contractAddress}:${eventName}`,
-          error,
-        );
+        // Store basic transaction hashes for all transactions
+        for (const tx of block.transactions) {
+          this.store.addTx('eth', block.hash, tx);
+        }
+
+        this.logUnifiedStats();
       },
-    );
-
-    this.blockchainListener.on('maxReconnectsReached', () => {
-      this.logger.error(
-        'Max reconnection attempts reached, manual intervention needed',
-      );
+      error: (err) => {
+        console.error('Error in ETH block subscription:', err);
+      },
     });
-  }
 
-  private async processBlockchainEvent(event: any): Promise<void> {
-    try {
-      // TODO: Implement the logic described in the comment:
-      // 1. Extract txid from the event
-      // 2. Query database/repository for active wallet invoices
-      // 3. Check if the txid matches any pending invoice
-      // 4. If found, mark invoice as paid
-      // 5. Dispatch event notification
+    // Solana subscription
+    this.solService.onNewSlot().subscribe({
+      next: (slotInfo: any) => {
+        this.store.addBlock('sol', slotInfo);
 
-      const txid = event.transactionHash;
-      this.logger.log(`Processing transaction: ${txid}`);
+        // Update stats
+        this.blockchainStats.SOL.block = slotInfo.slot;
+        this.blockchainStats.SOL.txs = slotInfo.transactions?.length || 0;
 
-      // Placeholder for database query
-      // const activeInvoices = await this.invoiceRepository.findActiveInvoices();
-      // const matchingInvoice = activeInvoices.find(invoice => invoice.txid === txid);
+        this.logUnifiedStats();
+      },
+      error: (err) => {
+        console.error('Error in SOL slot subscription:', err);
+      },
+    });
 
-      // if (matchingInvoice) {
-      //   await this.invoiceRepository.markAsPaid(matchingInvoice.id);
-      //   this.eventEmitter.emit('invoice.paid', { invoice: matchingInvoice, txid });
-      //   this.logger.log(`Invoice ${matchingInvoice.id} marked as paid for transaction ${txid}`);
-      // }
-    } catch (error) {
-      this.logger.error('Error processing blockchain event', error);
-    }
-  }
+    // Bitcoin subscription
+    this.btcService.onNewBlock().subscribe({
+      next: (blockInfo: any) => {
+        this.store.addBlock('btc', blockInfo);
 
-  // Method to start listening to specific contract events
-  async startListeningToContract(
-    contractAddress: string,
-    abi: any[],
-    eventName: string,
-  ): Promise<void> {
-    try {
-      this.blockchainListener.addContract({
-        contractAddress,
-        abi,
-        eventName,
-      });
+        // Update stats
+        this.blockchainStats.BTC.block = blockInfo.height;
+        this.blockchainStats.BTC.txs = blockInfo.transactions?.length || 0;
 
-      await this.blockchainListener.startListening();
-      this.logger.log(
-        `Started listening to ${eventName} events on contract ${contractAddress}`,
-      );
-    } catch (error) {
-      this.logger.error(
-        `Failed to start listening to contract ${contractAddress}`,
-        error,
-      );
-      throw error;
-    }
-  }
-
-  // Method to stop the service
-  async stop(): Promise<void> {
-    try {
-      this.blockchainListener.stopListening();
-      this.logger.log('IndexerService stopped');
-    } catch (error) {
-      this.logger.error('Error stopping IndexerService', error);
-    }
-  }
-
-  // Method to get service health status
-  async getHealthStatus(): Promise<boolean> {
-    try {
-      return await this.blockchainListener.isHealthy();
-    } catch (error) {
-      this.logger.error('Error checking health status', error);
-      return false;
-    }
+        this.logUnifiedStats();
+      },
+      error: (err) => {
+        console.error('Error in BTC block subscription:', err);
+      },
+    });
   }
 }

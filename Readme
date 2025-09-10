@@ -1,0 +1,2 @@
+output should be txid, taken from currently active wallet invoice from database/repository, then take blockchain, scan blockchain for txid, if found, mark invoice as paid. then dispatch event
+

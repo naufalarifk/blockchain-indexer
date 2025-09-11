@@ -6,6 +6,14 @@ import { Observable } from 'rxjs';
 export class SolanaService implements OnModuleInit {
   connection: Connection;
 
+  // Common Solana program IDs
+  private readonly TOKEN_PROGRAM_ID =
+    'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  private readonly TOKEN_2022_PROGRAM_ID =
+    'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+  private readonly ASSOCIATED_TOKEN_PROGRAM_ID =
+    'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+
   constructor() {
     this.connection = new Connection(
       process.env.SOL_RPC_URL || 'https://api.mainnet-beta.solana.com',
@@ -317,5 +325,159 @@ export class SolanaService implements OnModuleInit {
       console.error('Solana connection health check failed:', error);
       return false;
     }
+  }
+
+  /**
+   * Analyze a transaction for SPL tokens
+   */
+  async analyzeTransactionForTokens(signature: string): Promise<any> {
+    try {
+      const transaction = await this.getTransaction(signature);
+      if (!transaction) {
+        return { type: 'unknown', tokens: [] };
+      }
+
+      const analysis = {
+        type: 'native', // SOL transfer by default
+        tokens: [],
+        accounts:
+          transaction.transaction?.message?.accountKeys?.map((key: any) =>
+            key.toString(),
+          ) || [],
+        instructions: [],
+      };
+
+      // Check if transaction structure is valid
+      if (!transaction.transaction?.message?.instructions) {
+        return { type: 'native', tokens: [] };
+      }
+
+      // Analyze instructions for token operations
+      for (const instruction of transaction.transaction.message.instructions) {
+        const programId =
+          transaction.transaction.message.accountKeys[
+            instruction.programIdIndex
+          ].toString();
+
+        if (
+          programId === this.TOKEN_PROGRAM_ID ||
+          programId === this.TOKEN_2022_PROGRAM_ID
+        ) {
+          analysis.type = 'spl-token';
+
+          // Decode instruction data for token operations
+          const instructionData = this.decodeTokenInstruction(instruction);
+          if (instructionData) {
+            analysis.instructions.push(instructionData);
+
+            // Get token account info
+            for (const accountIndex of instruction.accounts) {
+              const accountKey =
+                transaction.transaction.message.accountKeys[
+                  accountIndex
+                ].toString();
+              const tokenAccountInfo =
+                await this.getTokenAccountInfo(accountKey);
+              if (tokenAccountInfo) {
+                analysis.tokens.push(tokenAccountInfo);
+              }
+            }
+          }
+        }
+      }
+
+      // Remove duplicates
+      analysis.tokens = analysis.tokens.filter(
+        (token, index, self) =>
+          index === self.findIndex((t) => t.mint === token.mint),
+      );
+
+      return analysis;
+    } catch (error) {
+      console.error('Error analyzing Solana transaction for tokens:', error);
+      return { type: 'error', tokens: [], error: error.message };
+    }
+  }
+
+  /**
+   * Get SPL token account information
+   */
+  async getTokenAccountInfo(accountAddress: string): Promise<any> {
+    try {
+      const publicKey = new PublicKey(accountAddress);
+      const accountInfo = await this.connection.getAccountInfo(publicKey);
+
+      if (!accountInfo || accountInfo.data.length < 64) {
+        return null;
+      }
+
+      // Parse token account data (simplified)
+      const mint = new PublicKey(accountInfo.data.slice(0, 32));
+      const owner = new PublicKey(accountInfo.data.slice(32, 64));
+
+      // Get mint information for token details
+      const tokenInfo = await this.getTokenMintInfo(mint.toString());
+
+      return {
+        account: accountAddress,
+        mint: mint.toString(),
+        owner: owner.toString(),
+        ...tokenInfo,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Get SPL token mint information
+   */
+  async getTokenMintInfo(mintAddress: string): Promise<any> {
+    try {
+      const mintPublicKey = new PublicKey(mintAddress);
+      const mintInfo = await this.connection.getAccountInfo(mintPublicKey);
+
+      if (!mintInfo) {
+        return { symbol: 'UNKNOWN', decimals: 0, name: 'Unknown Token' };
+      }
+
+      // Parse mint data (simplified - real parsing would need proper deserialization)
+      const decimals = mintInfo.data[44]; // Decimals are at byte 44 in mint account
+
+      return {
+        symbol: 'SPL', // Would need to fetch from metadata
+        decimals: decimals,
+        name: 'SPL Token',
+        mint: mintAddress,
+      };
+    } catch {
+      return { symbol: 'UNKNOWN', decimals: 0, name: 'Unknown Token' };
+    }
+  }
+
+  /**
+   * Decode token instruction (simplified)
+   */
+  private decodeTokenInstruction(instruction: any): any {
+    if (!instruction.data || instruction.data.length === 0) {
+      return null;
+    }
+
+    // First byte indicates instruction type
+    const instructionType = instruction.data[0];
+
+    const instructionTypes = {
+      3: 'Transfer',
+      7: 'MintTo',
+      8: 'Burn',
+      9: 'CloseAccount',
+      12: 'TransferChecked',
+    };
+
+    return {
+      type: instructionTypes[instructionType] || 'Unknown',
+      accounts: instruction.accounts,
+      data: instruction.data,
+    };
   }
 }

@@ -327,4 +327,120 @@ export class BitcoinService implements OnModuleInit {
       return false;
     }
   }
+
+  /**
+   * Analyze a Bitcoin transaction for special features
+   */
+  async analyzeTransactionForTokens(txid: string): Promise<any> {
+    try {
+      const transaction = await this.getTransaction(txid);
+
+      const analysis = {
+        type: 'native', // BTC transfer by default
+        features: [],
+        inputs: transaction.vin?.length || 0,
+        outputs: transaction.vout?.length || 0,
+        value: 0,
+        fees: 0,
+      };
+
+      // Calculate total output value
+      if (transaction.vout) {
+        analysis.value = transaction.vout.reduce(
+          (sum: number, output: any) => sum + output.value,
+          0,
+        );
+      }
+
+      // Check for special transaction types
+      this.detectSpecialTransactionTypes(transaction, analysis);
+
+      // Check for potential Ordinals/Inscriptions
+      this.detectOrdinals(transaction, analysis);
+
+      // Check for multi-signature
+      this.detectMultiSig(transaction, analysis);
+
+      return analysis;
+    } catch (error) {
+      console.error('Error analyzing Bitcoin transaction:', error);
+      return { type: 'error', features: [], error: error.message };
+    }
+  }
+
+  /**
+   * Detect special transaction types
+   */
+  private detectSpecialTransactionTypes(transaction: any, analysis: any): void {
+    // Check for OP_RETURN outputs (data storage)
+    if (transaction.vout) {
+      for (const output of transaction.vout) {
+        if (output.scriptPubKey && output.scriptPubKey.type === 'nulldata') {
+          analysis.features.push({
+            type: 'op_return',
+            data: output.scriptPubKey.hex,
+            value: output.value,
+          });
+          analysis.type = 'data';
+        }
+      }
+    }
+
+    // Check for witness data (SegWit)
+    if (transaction.vin) {
+      for (const input of transaction.vin) {
+        if (input.txinwitness && input.txinwitness.length > 0) {
+          analysis.features.push({
+            type: 'segwit',
+            witness_data: input.txinwitness,
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * Detect potential Ordinals/Inscriptions
+   */
+  private detectOrdinals(transaction: any, analysis: any): void {
+    // Look for inscription patterns in witness data
+    if (transaction.vin) {
+      for (const input of transaction.vin) {
+        if (input.txinwitness) {
+          for (const witness of input.txinwitness) {
+            // Check for inscription envelope pattern
+            if (
+              witness.includes('0063036f7264') || // "ord" in hex
+              witness.includes('OP_FALSE OP_IF') ||
+              witness.length > 1000 // Large witness data often indicates inscriptions
+            ) {
+              analysis.features.push({
+                type: 'potential_ordinal',
+                witness_size: witness.length,
+              });
+              analysis.type = 'ordinal';
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Detect multi-signature transactions
+   */
+  private detectMultiSig(transaction: any, analysis: any): void {
+    if (transaction.vout) {
+      for (const output of transaction.vout) {
+        if (output.scriptPubKey && output.scriptPubKey.type === 'multisig') {
+          analysis.features.push({
+            type: 'multisig',
+            required_sigs: output.scriptPubKey.reqSigs,
+            addresses: output.scriptPubKey.addresses,
+          });
+          analysis.type = 'multisig';
+        }
+      }
+    }
+  }
 }

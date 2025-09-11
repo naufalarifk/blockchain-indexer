@@ -38,7 +38,7 @@ export class IndexerService implements OnModuleInit {
     const timeSinceLastSummary = Math.round(
       (now - this.scanningActivity.lastSummaryTime) / 1000,
     );
-    
+
     // Only show summary every 15 seconds to avoid spam
     if (timeSinceLastSummary < 15) {
       return;
@@ -81,7 +81,7 @@ export class IndexerService implements OnModuleInit {
     // Recent detections
     if (totalDetections > 0) {
       console.log('📋 Recent Token Activity:');
-      
+
       // Show last 3 ETH detections
       const recentEth = this.scanningActivity.tokenDetections.ETH.slice(-3);
       recentEth.forEach((detection) => {
@@ -142,7 +142,7 @@ export class IndexerService implements OnModuleInit {
               .then(async (fullTx) => {
                 if (fullTx) {
                   this.store.addTx('eth', block.hash, fullTx);
-                  
+
                   // 🔍 Test token detection
                   try {
                     const tokenAnalysis =
@@ -161,7 +161,7 @@ export class IndexerService implements OnModuleInit {
                         tokens: tokenAnalysis.tokens,
                         timestamp: Date.now(),
                       });
-                      
+
                       // Keep only last 10 detections to prevent memory growth
                       if (
                         this.scanningActivity.tokenDetections.ETH.length > 10
@@ -233,7 +233,7 @@ export class IndexerService implements OnModuleInit {
                     tokens: tokenAnalysis.tokens,
                     timestamp: Date.now(),
                   });
-                  
+
                   // Keep only last 10 detections to prevent memory growth
                   if (this.scanningActivity.tokenDetections.SOL.length > 10) {
                     this.scanningActivity.tokenDetections.SOL =
@@ -284,7 +284,7 @@ export class IndexerService implements OnModuleInit {
                     features: analysis.features.map((f) => f.type),
                     timestamp: Date.now(),
                   });
-                  
+
                   // Keep only last 10 detections to prevent memory growth
                   if (this.scanningActivity.tokenDetections.BTC.length > 10) {
                     this.scanningActivity.tokenDetections.BTC =

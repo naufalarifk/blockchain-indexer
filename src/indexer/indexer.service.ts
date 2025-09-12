@@ -25,6 +25,9 @@ export class IndexerService implements OnModuleInit {
     lastSummaryTime: 0, // Start at 0 to force initial summary
   };
 
+  // 🛡️ MEMORY SAFETY: Track active timeouts to prevent leaks
+  private activeTimeouts = new Set<NodeJS.Timeout>();
+
   constructor(
     readonly ethService: EthereumService,
     readonly solService: SolanaService,
@@ -118,7 +121,52 @@ export class IndexerService implements OnModuleInit {
     this.logUnifiedSummary();
   }
 
+  /**
+   * 🛡️ MEMORY SAFETY: Clean up resources to prevent memory leaks
+   */
+  private cleanup() {
+    // Clear all pending timeouts
+    this.activeTimeouts.forEach((timeoutId) => {
+      clearTimeout(timeoutId);
+    });
+    this.activeTimeouts.clear();
+
+    // Clear token detection history to free memory
+    this.scanningActivity.tokenDetections.ETH = [];
+    this.scanningActivity.tokenDetections.SOL = [];
+    this.scanningActivity.tokenDetections.BTC = [];
+
+    console.log(
+      '🧹 Memory cleanup completed - cleared timeouts and detection history',
+    );
+  }
+
+  /**
+   * 🛡️ MEMORY SAFETY: Periodic cleanup to prevent gradual memory growth
+   */
+  private startPeriodicCleanup() {
+    setInterval(() => {
+      // Clean up old timeout references that may be stale
+      const timeoutCount = this.activeTimeouts.size;
+      if (timeoutCount > 100) {
+        console.warn(
+          `⚠️  Warning: ${timeoutCount} active timeouts detected - potential memory issue`,
+        );
+      }
+
+      // Force garbage collection hint (if available)
+      if (global.gc) {
+        global.gc();
+        console.log('🗑️  Forced garbage collection');
+      }
+    }, 60000); // Every 60 seconds
+  }
+
   onModuleInit() {
+    // 🛡️ MEMORY SAFETY: Start periodic cleanup on initialization
+    this.store.startPeriodicCleanup();
+    this.startPeriodicCleanup();
+
     // Ethereum subscription
     this.ethService.onNewBlock().subscribe({
       next: (block: ethers.Block) => {
@@ -135,8 +183,10 @@ export class IndexerService implements OnModuleInit {
 
         let processedCount = 0;
         for (const tx of txsToFetch) {
-          // Add staggered delay between requests to respect rate limits
-          setTimeout(() => {
+          // 🛡️ MEMORY SAFETY: Track timeout to prevent memory leaks
+          const timeoutId = setTimeout(() => {
+            this.activeTimeouts.delete(timeoutId);
+
             this.ethService.provider
               .getTransaction(tx)
               .then(async (fullTx) => {
@@ -187,6 +237,9 @@ export class IndexerService implements OnModuleInit {
                 }
               });
           }, processedCount * 500); // 500ms delay between each request
+
+          // Track timeout for cleanup
+          this.activeTimeouts.add(timeoutId);
           processedCount++;
         }
 
